@@ -23,7 +23,9 @@ except Exception:
     capstone = None
 
 APP_DIR = Path(__file__).resolve().parent.parent
-TOOLS_DIR = APP_DIR / "tools"
+FROZEN = bool(getattr(sys, "frozen", False))
+RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR)) if FROZEN else APP_DIR
+TOOLS_DIR = RES_DIR / "tools"
 ILSPY_DIR = TOOLS_DIR / "ilspycmd"
 PYINSTXTTRACTOR = TOOLS_DIR / "pyinstxtractor" / "pyinstxtractor_ng.py"
 PYCDC_DIR = TOOLS_DIR / "pycdc"
@@ -132,7 +134,13 @@ def _clean_output(text: str) -> str:
 
 def _work_root() -> Path:
     override = os.environ.get("DECOMPIL_WORK")
-    root = Path(override) if override else APP_DIR / ".work"
+    if override:
+        root = Path(override)
+    elif FROZEN:
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+        root = Path(base) / "Decompil" / "work"
+    else:
+        root = APP_DIR / ".work"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -991,6 +999,38 @@ def engine_pyc(
     return {"type": "Python bytecode", "status": status}
 
 
+def _run_pyinstxtractor_frozen(path: Path, staging: Path) -> tuple[int, str, str]:
+    import contextlib
+    import importlib.util
+    import io
+
+    out_buf, err_buf = io.StringIO(), io.StringIO()
+    old_cwd = os.getcwd()
+    old_argv = sys.argv
+    rc = 0
+    try:
+        spec = importlib.util.spec_from_file_location("pyinstxtractor_ng", str(PYINSTXTTRACTOR))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.argv = ["pyinstxtractor_ng", str(path)]
+        os.chdir(staging)
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            try:
+                mod.main()
+            except SystemExit as e:
+                rc = e.code if isinstance(e.code, int) else (1 if e.code else 0)
+    except Exception as e:
+        rc = 1
+        err_buf.write(str(e))
+    finally:
+        sys.argv = old_argv
+        try:
+            os.chdir(old_cwd)
+        except Exception:
+            pass
+    return rc, out_buf.getvalue(), err_buf.getvalue()
+
+
 def engine_python(
     path: Path,
     result_dir: Path,
@@ -1010,7 +1050,10 @@ def engine_python(
     staging.mkdir(parents=True, exist_ok=True)
     progress(-1, "Извлечение архива PyInstaller…")
     try:
-        rc, out, err = run_process([sys.executable, "-X", "utf8", str(PYINSTXTTRACTOR), str(path)], cwd=staging, timeout=300, cancel=cancel)
+        if FROZEN:
+            rc, out, err = _run_pyinstxtractor_frozen(path, staging)
+        else:
+            rc, out, err = run_process([sys.executable, "-X", "utf8", str(PYINSTXTTRACTOR), str(path)], cwd=staging, timeout=300, cancel=cancel)
         extracted = staging / (path.name + "_extracted")
         if rc != 0 or not extracted.is_dir():
             detail = (err or out or "не удалось извлечь").strip()

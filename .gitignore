@@ -4,4 +4,7 @@ __pycache__/
 *.pyo
 *.part
 *.zip
+dist/
+build/
+*.spec
 
