@@ -1,0 +1,5 @@
+PySide6>=6.5
+pefile>=2023.2.7
+capstone>=5.0
+xdis==6.3.0
+pycryptodome>=3.20
