@@ -2,14 +2,14 @@
 
 Простой минималистичный декомпилятор для Windows: кидаешь файл в окно — получаешь исходники или разбор, потом можно сохранить всё одним ZIP-архивом.
 
-**Готовая сборка:** `Decompil-1.0.exe` в разделе Releases (автономный exe, Python не нужен; для C#/.NET нужен установленный .NET Runtime 8).
+**Готовая сборка:** `Decompil-1.0.exe` в разделе Releases — автономный exe: внутри Python, PySide6, инструменты и .NET Runtime 8, на системе ничего устанавливать не нужно.
 
 ## Запуск
 
 - Двойной клик по `start.bat` (запускает без консольного окна через `pythonw`).
 - Или из терминала: `python app.py`.
 
-Требования: Python 3.10+ с пакетами из `requirements.txt` (`pip install -r requirements.txt`) и .NET Runtime 8 для декомпиляции C#/.NET (в `tools\ilspycmd` уже лежит готовый ILSpy).
+Требования для запуска из исходников: Python 3.10+ с пакетами из `requirements.txt` (`pip install -r requirements.txt`). Для C#/.NET нужен .NET Runtime 8 — приложение сначала берёт встроенный `tools\dotnet\dotnet.exe`, а если его нет, то системный. Папка `tools\dotnet` (~70 МБ) в git не входит: чтобы собрать автономный exe, скачай `dotnet-runtime-8.0.18-win-x64.zip` с сайта Microsoft и распакуй в `tools\dotnet`.
 
 ## Что умеет
 

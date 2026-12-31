@@ -195,7 +195,9 @@ def _entropy(data: bytes) -> float:
 
 
 def find_dotnet() -> str | None:
+    bundled = TOOLS_DIR / "dotnet" / "dotnet.exe"
     candidates = [
+        str(bundled) if bundled.is_file() else None,
         shutil.which("dotnet"),
         r"C:\Program Files\dotnet\dotnet.exe",
         r"C:\Program Files (x86)\dotnet\dotnet.exe",
