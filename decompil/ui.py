@@ -3,11 +3,12 @@ from __future__ import annotations
 import ctypes
 import os
 import re
+import shutil
 import subprocess
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, QSize, QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -27,6 +28,8 @@ from PySide6.QtGui import (
     QShortcut,
     QSyntaxHighlighter,
     QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -35,6 +38,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -557,6 +561,36 @@ def _build_stylesheet(code_font: str) -> str:
         background: transparent;
         color: #445066;
     }}
+    QPushButton#Mini {{
+        background: transparent;
+        border: none;
+        border-radius: 6px;
+        padding: 0;
+        min-height: 0;
+        color: #9aa6ba;
+        font-size: 14px;
+        font-weight: 600;
+    }}
+    QPushButton#Mini:hover {{
+        background: #172033;
+        color: #eef2fa;
+    }}
+    QPushButton#Mini:pressed {{
+        background: #131c2e;
+    }}
+    QLineEdit#FindEdit {{
+        background: #121a28;
+        border: 1px solid #27334b;
+        border-radius: 7px;
+        padding: 4px 10px;
+        color: #e6ebf5;
+        font-size: 12px;
+        selection-background-color: #2a3b5c;
+        selection-color: #ffffff;
+    }}
+    QLineEdit#FindEdit:focus {{
+        border-color: #3c4f78;
+    }}
     QLabel#Caption {{
         color: #6a758c;
         font-size: 11px;
@@ -700,6 +734,8 @@ class MainWindow(QMainWindow):
         self._dwmed = False
         self._items: dict[str, QTreeWidgetItem] = {}
         self._size_map: dict[str, int] = {}
+        self.current_rel: str | None = None
+        self._find_guard = False
         self._folder_icon = _make_folder_icon()
         self._dot_icons: dict[str, QIcon] = {}
 
@@ -777,7 +813,7 @@ class MainWindow(QMainWindow):
         self.btn_folder.clicked.connect(self.open_folder)
         actions.addWidget(self.btn_folder)
         actions.addStretch(1)
-        self.hint_label = QLabel("Ctrl+O — выбрать файл")
+        self.hint_label = QLabel("Ctrl+O — файл · Ctrl+F — поиск · Ctrl+Shift+S — сохранить")
         self.hint_label.setObjectName("Hint")
         actions.addWidget(self.hint_label)
         main.addLayout(actions)
@@ -809,6 +845,7 @@ class MainWindow(QMainWindow):
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
         self.tree.header().resizeSection(1, 76)
         self.tree.currentItemChanged.connect(self._on_tree_current_changed)
+        self.tree.itemDoubleClicked.connect(self._open_selected_file)
         left_lay.addWidget(self.tree, 1)
 
         right = QWidget()
@@ -825,6 +862,48 @@ class MainWindow(QMainWindow):
         prev_head.addWidget(self.path_label, 1)
         prev_head.addWidget(self.info_label, 0, Qt.AlignmentFlag.AlignRight)
         right_lay.addLayout(prev_head)
+
+        self.find_bar = QFrame()
+        self.find_bar.setObjectName("FindBar")
+        self.find_bar.setVisible(False)
+        find_lay = QHBoxLayout(self.find_bar)
+        find_lay.setContentsMargins(0, 0, 0, 0)
+        find_lay.setSpacing(6)
+        self.find_edit = QLineEdit()
+        self.find_edit.setObjectName("FindEdit")
+        self.find_edit.setPlaceholderText("Поиск по файлу…")
+        self.find_edit.setClearButtonEnabled(True)
+        self.find_edit.setFixedHeight(28)
+        self.find_edit.installEventFilter(self)
+        self.find_edit.textChanged.connect(self._on_find_text_changed)
+        find_lay.addWidget(self.find_edit, 1)
+        self.find_count = QLabel("")
+        self.find_count.setObjectName("InfoLabel")
+        self.find_count.setMinimumWidth(96)
+        self.find_count.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        find_lay.addWidget(self.find_count)
+        self.btn_find_prev = QPushButton("‹")
+        self.btn_find_prev.setObjectName("Mini")
+        self.btn_find_prev.setFixedSize(28, 28)
+        self.btn_find_prev.setToolTip("Предыдущее совпадение (Shift+Enter)")
+        self.btn_find_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_find_prev.clicked.connect(lambda: self._find_step(backward=True))
+        find_lay.addWidget(self.btn_find_prev)
+        self.btn_find_next = QPushButton("›")
+        self.btn_find_next.setObjectName("Mini")
+        self.btn_find_next.setFixedSize(28, 28)
+        self.btn_find_next.setToolTip("Следующее совпадение (Enter)")
+        self.btn_find_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_find_next.clicked.connect(lambda: self._find_step(backward=False))
+        find_lay.addWidget(self.btn_find_next)
+        self.btn_find_close = QPushButton("×")
+        self.btn_find_close.setObjectName("Mini")
+        self.btn_find_close.setFixedSize(28, 28)
+        self.btn_find_close.setToolTip("Закрыть поиск (Esc)")
+        self.btn_find_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_find_close.clicked.connect(self._close_find)
+        find_lay.addWidget(self.btn_find_close)
+        right_lay.addWidget(self.find_bar)
 
         self.editor = QPlainTextEdit()
         self.editor.setObjectName("CodeView")
@@ -869,6 +948,8 @@ class MainWindow(QMainWindow):
             ("Ctrl+Return", self._primary_clicked),
             ("Ctrl+Enter", self._primary_clicked),
             ("Ctrl+S", self.save_zip),
+            ("Ctrl+F", self._open_find),
+            ("Ctrl+Shift+S", self.save_selected_file),
         ):
             sc = QShortcut(QKeySequence(seq), self)
             sc.activated.connect(slot)
@@ -992,6 +1073,9 @@ class MainWindow(QMainWindow):
 
     def _clear_result(self) -> None:
         self.result = None
+        self.current_rel = None
+        self.find_bar.setVisible(False)
+        self.find_count.setText("")
         self.tree.clear()
         self._items.clear()
         self._size_map.clear()
@@ -1196,6 +1280,7 @@ class MainWindow(QMainWindow):
     def _show_preview(self, rel: str) -> None:
         if self.result is None:
             return
+        self.current_rel = rel
         path = self.result.result_dir / rel
         size = self._size_map.get(rel, 0)
         mode = self._mode_for(rel)
@@ -1234,6 +1319,96 @@ class MainWindow(QMainWindow):
             info += f" · {MODE_LABELS[mode]}"
         info += truncated_note
         self.info_label.setText(info)
+        if self.find_bar.isVisible() and self.find_edit.text():
+            self._find_step(reset=True)
+
+    # ---------- find, save, open ----------
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.find_edit and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key == Qt.Key.Key_Escape:
+                self._close_find()
+                return True
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                backward = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                self._find_step(backward=backward)
+                return True
+        return super().eventFilter(obj, event)
+
+    def _open_find(self) -> None:
+        if not self.editor.toPlainText():
+            return
+        sel = self.editor.textCursor().selectedText()
+        if sel and "\u2029" not in sel and len(sel) < 200:
+            self._find_guard = True
+            self.find_edit.setText(sel)
+            self._find_guard = False
+        self.find_bar.setVisible(True)
+        self.find_edit.setFocus()
+        self.find_edit.selectAll()
+        self._find_step(reset=True)
+
+    def _close_find(self) -> None:
+        self.find_bar.setVisible(False)
+        self.editor.setFocus()
+
+    def _on_find_text_changed(self, text: str) -> None:
+        if self._find_guard:
+            return
+        self._find_step(reset=True)
+
+    def _find_step(self, backward: bool = False, reset: bool = False) -> None:
+        query = self.find_edit.text()
+        if not query:
+            self.find_count.setText("")
+            return
+        if reset:
+            cur = self.editor.textCursor()
+            cur.movePosition(QTextCursor.MoveOperation.Start)
+            self.editor.setTextCursor(cur)
+        flags = QTextDocument.FindFlag.FindBackward if backward else QTextDocument.FindFlag(0)
+        found = self.editor.find(query, flags)
+        if not found:
+            cur = self.editor.textCursor()
+            cur.movePosition(QTextCursor.MoveOperation.End if backward else QTextCursor.MoveOperation.Start)
+            self.editor.setTextCursor(cur)
+            found = self.editor.find(query, flags)
+        if not found:
+            self.find_count.setText("нет совпадений")
+            return
+        text_low = self.editor.toPlainText().lower()
+        q_low = query.lower()
+        total = text_low.count(q_low)
+        pos = self.editor.textCursor().selectionStart()
+        ordinal = text_low[:pos].count(q_low) + 1
+        self.find_count.setText(f"{min(ordinal, total)} из {total}")
+
+    def _open_selected_file(self, item, column: int) -> None:
+        if self.result is None:
+            return
+        rel = item.data(0, Qt.ItemDataRole.UserRole)
+        if rel:
+            p = self.result.result_dir / str(rel)
+            if p.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+
+    def save_selected_file(self) -> None:
+        if self.busy or self.result is None or not self.current_rel:
+            return
+        src = self.result.result_dir / self.current_rel
+        if not src.is_file():
+            return
+        default_path = self.result.file_path.parent / Path(self.current_rel).name
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить файл", str(default_path))
+        if not path:
+            return
+        dst = Path(path)
+        try:
+            shutil.copyfile(src, dst)
+        except OSError as e:
+            QMessageBox.warning(self, "Не удалось сохранить файл", str(e))
+            return
+        self._set_status(f"Файл сохранён · {dst.name}", "ok", str(dst))
 
     # ---------- zip & folder ----------
     def save_zip(self) -> None:
