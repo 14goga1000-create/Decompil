@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QTextEdit,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -633,8 +634,6 @@ def _build_stylesheet(code_font: str) -> str:
         color: {PALETTE['text']};
         selection-background-color: #2a3b5c;
         selection-color: #ffffff;
-        font-family: "{code_font}";
-        font-size: 13px;
     }}
     QSplitter::handle {{
         background: transparent;
@@ -736,6 +735,7 @@ class MainWindow(QMainWindow):
         self._size_map: dict[str, int] = {}
         self.current_rel: str | None = None
         self._find_guard = False
+        self._code_px = 13
         self._folder_icon = _make_folder_icon()
         self._dot_icons: dict[str, QIcon] = {}
 
@@ -752,7 +752,7 @@ class MainWindow(QMainWindow):
                 code_family = cand
                 break
         self.code_font = QFont(code_family)
-        self.code_font.setPixelSize(13)
+        self.code_font.setPixelSize(self._code_px)
 
         root = QWidget()
         root.setObjectName("Root")
@@ -913,6 +913,7 @@ class MainWindow(QMainWindow):
         fm = QFontMetricsF(self.code_font)
         self.editor.setTabStopDistance(fm.horizontalAdvance(" ") * 4)
         self.editor.setPlaceholderText("Здесь появится восстановленный код и отчёт…")
+        self.editor.setToolTip("Ctrl+F — поиск · Ctrl+= / Ctrl+- — масштаб · двойной клик по файлу слева — открыть")
         self.highlighter = CodeHighlighter(self.editor.document())
         right_lay.addWidget(self.editor, 1)
 
@@ -950,6 +951,10 @@ class MainWindow(QMainWindow):
             ("Ctrl+S", self.save_zip),
             ("Ctrl+F", self._open_find),
             ("Ctrl+Shift+S", self.save_selected_file),
+            ("Ctrl+=", lambda: self._set_zoom(self._code_px + 1)),
+            ("Ctrl++", lambda: self._set_zoom(self._code_px + 1)),
+            ("Ctrl+-", lambda: self._set_zoom(self._code_px - 1)),
+            ("Ctrl+0", lambda: self._set_zoom(13)),
         ):
             sc = QShortcut(QKeySequence(seq), self)
             sc.activated.connect(slot)
@@ -963,6 +968,13 @@ class MainWindow(QMainWindow):
                 self.restoreGeometry(geo)
             except Exception:
                 pass
+
+        try:
+            saved_zoom = int(self.settings.value("zoom", 13))
+            if 9 <= saved_zoom <= 28:
+                self._set_zoom(saved_zoom)
+        except Exception:
+            pass
 
         last_file = self.settings.value("last_file", "")
         if last_file:
@@ -1076,6 +1088,8 @@ class MainWindow(QMainWindow):
         self.current_rel = None
         self.find_bar.setVisible(False)
         self.find_count.setText("")
+        self._highlighted_query = None
+        self.editor.setExtraSelections([])
         self.tree.clear()
         self._items.clear()
         self._size_map.clear()
@@ -1319,8 +1333,11 @@ class MainWindow(QMainWindow):
             info += f" · {MODE_LABELS[mode]}"
         info += truncated_note
         self.info_label.setText(info)
+        self._highlighted_query = None
         if self.find_bar.isVisible() and self.find_edit.text():
             self._find_step(reset=True)
+        elif self.find_bar.isVisible():
+            self.editor.setExtraSelections([])
 
     # ---------- find, save, open ----------
     def eventFilter(self, obj, event) -> bool:
@@ -1350,7 +1367,36 @@ class MainWindow(QMainWindow):
 
     def _close_find(self) -> None:
         self.find_bar.setVisible(False)
+        self.editor.setExtraSelections([])
         self.editor.setFocus()
+
+    def _set_zoom(self, px: int) -> None:
+        px = max(9, min(28, int(px)))
+        self._code_px = px
+        self.code_font.setPixelSize(px)
+        self.editor.setFont(self.code_font)
+        fm = QFontMetricsF(self.code_font)
+        self.editor.setTabStopDistance(fm.horizontalAdvance(" ") * 4)
+
+    def _highlight_matches(self, query: str) -> None:
+        if not query or len(query) > 200:
+            self.editor.setExtraSelections([])
+            return
+        fmt = QTextCharFormat()
+        fmt.setBackground(QColor("#2b3f63"))
+        fmt.setForeground(QColor("#eef2fa"))
+        sels: list[QTextEdit.ExtraSelection] = []
+        doc = self.editor.document()
+        cur = QTextCursor(doc)
+        while len(sels) < 2000:
+            cur = doc.find(query, cur)
+            if cur.isNull():
+                break
+            sel = QTextEdit.ExtraSelection()
+            sel.cursor = cur
+            sel.format = fmt
+            sels.append(sel)
+        self.editor.setExtraSelections(sels)
 
     def _on_find_text_changed(self, text: str) -> None:
         if self._find_guard:
@@ -1359,6 +1405,9 @@ class MainWindow(QMainWindow):
 
     def _find_step(self, backward: bool = False, reset: bool = False) -> None:
         query = self.find_edit.text()
+        if reset or query != getattr(self, "_highlighted_query", None):
+            self._highlighted_query = query
+            self._highlight_matches(query)
         if not query:
             self.find_count.setText("")
             return
@@ -1518,6 +1567,7 @@ class MainWindow(QMainWindow):
                 w.wait(4000)
         try:
             self.settings.setValue("geometry", self.saveGeometry())
+            self.settings.setValue("zoom", self._code_px)
         except Exception:
             pass
         super().closeEvent(event)
